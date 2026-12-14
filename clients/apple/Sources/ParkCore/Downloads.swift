@@ -52,6 +52,30 @@ public enum DownloadLimit: String, CaseIterable, Sendable {
 }
 
 extension ProgressSession {
+  public func downloadsOnlyOnWiFi() async throws -> Bool {
+    try await preferences(DownloadPreferences.self).downloadWifiOnly ?? false
+  }
+  public func setDownloadsOnlyOnWiFi(_ enabled: Bool) async throws {
+    try await run { store, _ in try store.savePreference(name:"downloadWifiOnly",json:String(enabled)) }
+  }
+  public func enqueueVoiceNode(site:String, work:SiteWork, node:VoiceNode, folder:VoiceFolder? = nil) async throws {
+    let prefs=try await preferences(DownloadPreferences.self)
+    guard prefs.adultConfirmed == true else { throw SiteReadError.malformed }
+    let current:VoiceNode
+    if let folder {
+      guard let owned=folder.entries.first(where:{$0.id==node.id && $0.name==node.name && $0.type==node.type}) else { throw SiteReadError.malformed }
+      current=owned
+    } else { current=node }
+    var obj:[String:Any]=["id":current.id,"name":current.name,"type":current.type]
+    if current.playable {
+      let subtitles=folder?.subtitles(for:current).map(\.id) ?? current.subtitleIds ?? []
+      if !subtitles.isEmpty { obj["subtitleIds"]=subtitles }
+    }
+    let json=String(decoding:try JSONSerialization.data(withJSONObject:obj),as:UTF8.self)
+    let book=DownloadBook(source:site,work:work.id,title:work.title,media:"voice",domain:"voice",cover:nil,singleChapterId:nil)
+    let target=try downloadDirectory(configured:prefs.downloadDirectory)
+    try await run { store,_ in try store.enqueueAttachmentBundle(book:book,node:json,scope:nil,directory:target.path) }
+  }
   public func downloadLimits() async throws -> [DownloadLimit: Int] {
     let settings = try await preferences(DownloadPreferences.self)
     return [
@@ -270,11 +294,14 @@ extension ProgressSession {
     observeQueue: (@Sendable () async -> AsyncStream<Void>)? = nil,
     changed: @escaping @Sendable () async -> Void
   ) async throws {
-    let settings = try await preferences(DownloadPreferences.self)
-    guard settings.adultConfirmed == true, wifi || settings.downloadWifiOnly != true else { return }
-    let sites = settings.limit(settings.downloadSiteConcurrency, default: 3)
-    let works = settings.limit(settings.downloadTaskConcurrency, default: 1)
-    let pages = settings.limit(settings.downloadConcurrency, default: 3)
+    typealias Limits = (sites: UInt32, works: UInt32, pages: UInt32)
+    func readLimits() async throws -> Limits? {
+      let settings = try await preferences(DownloadPreferences.self)
+      guard settings.adultConfirmed == true, wifi || settings.downloadWifiOnly != true else { return nil }
+      return (settings.limit(settings.downloadSiteConcurrency, default: 3),
+              settings.limit(settings.downloadTaskConcurrency, default: 1),
+              settings.limit(settings.downloadConcurrency, default: 3))
+    }
     var failed = Set<LibraryWorkID>()
     var failedGames = Set<[String]>()
     func pendingWorks() async throws -> [LibraryWorkID] {
@@ -287,6 +314,7 @@ extension ProgressSession {
     while true {
       try Task.checkCancellation()
       let changes = await observeQueue?()
+      guard var limits = try await readLimits() else { return }
       let pending = try await pendingWorks()
       let ready = pending.filter { !failed.contains($0) }
       let games: [GameDownloadRecord]
@@ -302,6 +330,8 @@ extension ProgressSession {
         catch { failedGames.insert(game.key) }
         await changed()
         if ready.isEmpty { continue }
+        guard let latest = try await readLimits() else { return }
+        limits = latest
       }
       guard !ready.isEmpty else {
         if !pending.isEmpty { throw SiteReadError.malformed }
@@ -313,11 +343,12 @@ extension ProgressSession {
         var remaining = ready[...]
         var scheduled = Set(ready)
         var running = 0
-        func submit(_ id: LibraryWorkID) {
+        var admission: Limits? = limits
+        func submit(_ id: LibraryWorkID, limits: Limits) {
           running += 1
           group.addTask {
             do {
-              let done = try await self.download(library, id: id, sites: sites, works: works, pages: pages)
+              let done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
               return .finished(id, done)
             } catch where Task.isCancelled { throw CancellationError() }
             catch { return .finished(id, nil) }
@@ -332,7 +363,11 @@ extension ProgressSession {
         }
         listen()
         while true {
-          while running < Int(sites * works), let id = remaining.popFirst() { submit(id) }
+          if let limits = admission {
+            while running < Int(limits.sites * limits.works), let id = remaining.popFirst() {
+              submit(id, limits: limits)
+            }
+          }
           guard running > 0, let event = try await group.next() else { break }
           try Task.checkCancellation()
           switch event {
@@ -341,6 +376,8 @@ extension ProgressSession {
             if result == nil { failed.insert(id) }
             if result != false { ran = true; await changed() }
           case .queueChanged:
+            // 只限制下一次派发；已经运行的任务保留启动时的额度。
+            admission = try await readLimits()
             for id in try await pendingWorks() where !failed.contains(id) && scheduled.insert(id).inserted {
               remaining.append(id)
             }

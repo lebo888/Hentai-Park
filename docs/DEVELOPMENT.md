@@ -6,7 +6,7 @@
 
 ## 环境与构建
 
-Android、Apple、Windows 和 Web 各自使用平台工具链，共享 Rust 核心、站点插件和数据契约。安装 Node.js 24.22.3、pnpm 10.33.2 与 Rust stable 后，在仓库根目录运行 `pnpm --dir clients/web install --frozen-lockfile`。
+Android、Apple、Windows、Linux 和 Web 各自使用平台工具链，共享 Rust 核心、站点插件和数据契约。安装 Node.js 24.22.3、pnpm 10.33.2 与 Rust stable 后，在仓库根目录运行 `pnpm --dir clients/web install --frozen-lockfile`。
 
 ### Android 手机和平板
 
@@ -18,6 +18,10 @@ gradle -p clients/android :app:assembleRelease
 ```
 
 测试包可使用 `:app:assembleDebug -PparkAbis=x86_64`。正式签名读取 `android/key.properties` 中的 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。构建保留原包名、数据目录和凭据存储；加密存储依赖的版本和摘要仍由 `pubspec.lock` 固定。
+
+### Linux
+
+在 Ubuntu 26.04 x86_64 上安装开发依赖后，运行 `bash clients/linux/package.sh`。打包使用 `clients/linux/Cargo.toml` 中的应用版本，流水线核对它与 `pubspec.yaml` 一致。见 [Linux 构建与验证](linux/DEVELOPMENT.md)。
 
 ### iPhone、iPad 与 macOS
 
@@ -39,6 +43,7 @@ bash tools/package_apple.sh
 | --- | --- |
 | `clients/android/` | Compose 手机和平板应用 |
 | `clients/apple/` | SwiftUI iPhone、iPad 和 macOS 应用 |
+| `clients/linux/` | GTK 4、WebKitGTK 和 GStreamer 原生客户端及 Debian 打包脚本 |
 | `clients/windows/` | WinUI 3 应用 |
 | `clients/web/` | Web 前端、服务与容器配置 |
 | `native/` | 共享 Rust 核心、网络运行时、存储和平台绑定 |
@@ -47,7 +52,9 @@ bash tools/package_apple.sh
 | `assets/i18n/` | 八种语言的界面文案，键为简体中文原文 |
 | `tools/` | 检查、发布与构建脚本 |
 
-插件运行时按需启动：应用启动时只读取按“脚本 SHA-256 + 运行时版本”缓存的 manifest（`source_manifests.json`），第一次调用某个站点时才为它启动无界面 WebView；空闲 5 分钟或同时运行超过 6 个时回收最久未用的。账号状态按站点缓存，只在首次使用、登录、网页登录后以及超过 10 分钟时刷新；退出成功清理本地会话后直接记为未登录，不再依赖远端账号检查或重新通过网页验证。声明必须登录的站点在读取内容或缓存前等待账号确认；已知未登录时直接提示登录，不发起列表请求。
+Android、Apple 通过共享核心按调用创建和关闭 QuickJS 实例，所有宿主线程合计最多同时使用 6 个实例。Windows 使用无界面 WebView2，清单缓存位于 `source_manifests.json`。Web 在服务端子进程运行 QuickJS，默认保留上限为 8 个站点，繁忙时可弹性扩容。
+
+账号状态按站点缓存，只在首次使用、登录、网页登录后以及超过 10 分钟时刷新；退出成功清理本地会话后直接记为未登录，不再依赖远端账号检查或重新通过网页验证。声明必须登录的站点在读取内容或缓存前等待账号确认；已知未登录时直接提示登录，不发起列表请求。
 
 设置与书库都按范围通知，界面只订阅自己用到的部分，不监听整个对象：
 
@@ -88,6 +95,7 @@ bash tools/package_apple.sh
 
 - 漫画下载先原子写入 `pending.json`，完成后发布 `pages.json`；`localChapter(allowIncomplete: true)` 按原序号合并有效本地图片与待联网页面，全部完成后才声明完整离线。阅读和下载共享图片任务，阅读优先；调用者独立取消，最后一个使用者离开后才终止共享请求。
 - 导出遇到已完成章节清单缺失或为空必须失败，零文件结果不得标成功。更换下载位置前，将新旧导出目录原子登记到本机 `export_directories.json`；导出管理同时读取这些位置，文件不迁移，该本机路径登记不进入备份。
+- 导出成品留在应用私有目录，由 `ExportFileProvider` 按次授予只读访问。「保存」经 `ACTION_CREATE_DOCUMENT` 另存到用户选择的位置；视频经 MediaStore 写入 `Movies/HentaiPark`（音频容器写入 `Music`），Android 9 及以下先申请存储权限。待保存的来源与目标保存在可恢复状态中，文件选择期间进程被重建后继续写入；实际写入完成后才报告成功，失败时删除未完成的媒体库记录。
 - HLS 下载与录制共用本地资源命名校验：数字分片及 `init.mp4` 初始化段；离线播放和打包导出使用同一规则，仍拒绝外部地址、目录穿越和越界符号链接。
 
 - Android 在线播放超过 120 段、无独立音轨与初始化段的 TS 点播时，以每个原始 TS 分片为一个窗口按需封装为独立 fMP4；完整 VOD 清单只登记时间轴和本地路由，不等待全片下载。窗口共用一个初始化段，并按真实 TS 时间戳写入连续的解码时间轴，首段提供 H.264 参数集，目标视频起点由真实 PES 时间戳与关键帧确定。拆分封装输出时同步修正 `tfhd`、`trun` 并生成 `tfdt`，不能直接截取完整文件的 `moof/mdat`。仅支持当前封装器已验证的 H.264/AAC 音视频组合；最多两个窗口并发处理，使下载与封装重叠，向前预取约 20 秒且最多 4 段，不随预取完成递归推进。跳转取消范围外运行中与排队的窗口，优先处理当前目标；生成资源复用播放会话的有界内存和磁盘缓存，关闭时等待转换退出并清理临时文件。此路径不用于本地离线清单或直播。
@@ -224,7 +232,10 @@ GitHub Release 正文就是应用内更新对话框的内容，由各平台更�
 
 - 恢复事务先写入文件与 Cookie，再提交数据库标记；重启遇到已提交日志只清理日志，不重放旧快照。前台与 Android 后台均在读取设置、书库或插件前恢复未提交事务。源注册表的 `removedOfficial` 随备份保存，合并恢复保留本机及备份的撤回记录。
 
-- 备份包含书库、进度、标注、订阅目标、全局设置、站点配置，以及已保存的酒馆资源原文件与会话；不含离线正文和媒体缓存。酒馆 AI 服务配置及密钥不进入备份。勾选“站点登录与确认状态”后，同一 `.parkbak` 文件还包含站点 Cookie、Token、插件私有数据和站点验证状态；默认不勾选，自动备份不包含这些凭据。文件未加密，应妥善保管。
+- 备份包含书库、进度、标注、订阅目标、全局设置、站点配置，以及已保存的酒馆资源原文件与会话；不含离线正文和媒体缓存。原生酒馆 AI 服务配置及密钥不进入备份。Web 模型参数可导出，密钥须主动勾选。勾选“站点登录与确认状态”后，同一 `.parkbak` 文件还包含站点 Cookie、Token、插件私有数据和站点验证状态；默认不勾选，自动备份不包含这些凭据。普通分区不含自定义认证请求头。手动导出默认加密，含凭据时强制加密；自动备份使用本机密钥。旧明文备份仍可读取。
+
+- 加密文件使用二进制头 `HPENC001`、模式字节（1 口令，2 本机）、格式字节（1 gzip .parkbak，2 Web JSON）、16 字节盐和 12 字节随机数。全部 38 字节作为 AES-256-GCM 认证数据，密文末尾为 16 字节标签。口令按原始 UTF-8 经 PBKDF2-HMAC-SHA256 迭代 600000 次派生 32 字节密钥。原生加密文件上限 128 MiB，先认证再解析。自动备份不可跨密钥恢复。
+- 原生站点私有数据、Cookie 和含凭据的事务日志在文件边界加密。平台先解锁本机密钥，恢复旧事务后在独占锁内逐文件迁移。Linux 密钥存放在用户配置目录的 `hentai-park/device.key`，仅当前用户可读写，迁移时单独保管。Web 升级前须核对[卷外密钥](../clients/web/DEPLOYMENT.md#先准备卷外密钥)。
 
 - 酒馆资源及会话存于书库 SQLite，角色设定在会话中保留快照；恢复时同标识内容冲突创建副本并重映射引用。AI 接口地址、模型和参数单独保存在本地 JSON，密钥通过平台安全存储保存；请求使用独立 HTTP 客户端，不共享站点 Cookie 或跟随重定向。卡片、世界书和模型输出均按文本处理，不执行其中的脚本。
 - 恢复时，文件中的站点会话替换对应站点当前会话，与书库及配置一起提交，失败时回滚。Cookie 保留原路径、域、属性和有效期，不延长过期时间；导入前按已安装插件声明校验域名。未安装站点的会话随配置保留，安装后按实际插件声明恢复。过期、绑定设备、浏览器或 IP 的验证可能需要重新完成。
@@ -251,7 +262,7 @@ GitHub Release 正文就是应用内更新对话框的内容，由各平台更�
 
 ## 跨平台构建与发布
 
-- `release.yml` 在 `codex/release-*` 候选分支推送后构建全平台。可以在默认分支手动选择 `build`。候选运行生成 Android 三个 ABI 的正式签名 APK、Apple IPA 与通用 macOS ZIP、Windows 两种架构的安装程序与便携包，并检查 Web 双架构镜像构建。
+- `release.yml` 在 `codex/release-*` 候选分支推送后构建全平台。可以在默认分支手动选择 `build`。候选运行生成 Android 三个 ABI 的正式签名 APK、Apple IPA 与通用 macOS ZIP、Windows 两种架构的安装程序与便携包、Linux amd64 的 deb 和摘要，并检查 Web 双架构镜像构建。
 - 将通过验收的同一提交放到默认分支并创建版本标签，再在标签上执行 `publish`。填写构建运行号和三个已验 APK 摘要。流程核对提交、工件、包名、版本码、ABI 和证书，用两个原生架构的运行器构建并合并 Web 镜像，随后把原工件附到同一 GitHub Release。发布工作流也可在默认分支运行，此时填写已签收的标签以定位原工件。
 - `pubspec.yaml` 保存原生应用版本和构建号，`clients/web/package.json` 保存 Web 版本。联合发布时，两处版本必须与 `vX.Y.Z` 标签一致。发布说明写在 `docs/RELEASE_NOTES.md`。
 

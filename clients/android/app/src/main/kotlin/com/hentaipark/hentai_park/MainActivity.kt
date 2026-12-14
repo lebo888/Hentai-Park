@@ -70,6 +70,12 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     }
     var incognito by mutableStateOf(data.optBoolean("incognito"))
         private set
+    var onlineSearchSuggestions by mutableStateOf(data.optBoolean("onlineSearchSuggestions", false))
+        private set
+    suspend fun updateSearchSuggestions(enabled: Boolean) {
+        save("onlineSearchSuggestions", enabled)
+        onlineSearchSuggestions = enabled
+    }
     var privacyGeneration = 0
         private set
     suspend fun setPrivateMode(enabled: Boolean) {
@@ -91,6 +97,7 @@ internal class ReaderPreferences(activity: Activity, internal val store: Progres
     suspend fun setNetworkProxy(address: String) {
         save("proxy", JSONObject.quote(address))
         proxy = address
+        withContext(Dispatchers.IO) { WebViewProxy.apply(address) }
     }
     var autoAppUpdates by mutableStateOf(data.optBoolean("autoAppUpdates",true))
         private set
@@ -686,7 +693,9 @@ class MainActivity : ComponentActivity() {
                     val settings = withContext(Dispatchers.IO) {
                         opened = openLibrary(this@MainActivity)
                         stage = "preferences"
-                        ReaderPreferences(this@MainActivity,opened!!)
+                        ReaderPreferences(this@MainActivity,opened!!).also {
+                            WebViewProxy.apply(it.proxy)
+                        }
                     }
                     preferences = settings
                     locked = settings.locked && unlockResult != true
@@ -748,11 +757,11 @@ class MainActivity : ComponentActivity() {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
             val navigation = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-            LaunchedEffect(store,prefs.confirmed,prefs.libraryHours,prefs.subscriptionHours,prefs.subscriptionNotifications,activityStarted,locked) {
+            LaunchedEffect(store,prefs.confirmed,prefs.libraryHours,prefs.subscriptionHours,prefs.subscriptionNotifications,activityStarted,locked,prefs.incognito) {
                 if (!prefs.confirmed) return@LaunchedEffect
                 val enabled=prefs.libraryHours>0 || prefs.subscriptionHours>0
                 scheduleUpdateWork(this@MainActivity,prefs.libraryHours,prefs.subscriptionHours)
-                if(!activityStarted || locked || !enabled && !prefs.subscriptionNotifications)return@LaunchedEffect
+                if(prefs.incognito || !activityStarted || locked || !enabled && !prefs.subscriptionNotifications)return@LaunchedEffect
                 while(true) {
                     try { checkAutomaticUpdates(this@MainActivity,store) }
                     catch(cancel:CancellationException){throw cancel}
@@ -787,7 +796,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             CompositionLocalProvider(LocalLayoutDirection provides prefs.layoutDirection) {
-                MaterialTheme(colorScheme = scheme) {
+                MaterialTheme(colorScheme = scheme, shapes = parkShapes) {
                     FoldViewport(this@MainActivity) {
                         if (!prefs.confirmed) {
                             var failed by remember { mutableStateOf(false) }
@@ -854,12 +863,14 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
     override fun onStop() {
+        AndroidSources.detach(this)
         activityStarted=false
         if (!authPending) awayAt = SystemClock.elapsedRealtime()
         super.onStop()
     }
     override fun onStart() {
         super.onStart()
+        AndroidSources.attach(this)
         activityStarted=true
         foreground++
         val prefs = preferences ?: return

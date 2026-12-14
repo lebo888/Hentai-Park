@@ -1,3 +1,4 @@
+import { uuid } from '../uuid.js';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { AdaptiveSheet, StatusMessage, confirmAction } from '@hentai-park/design-system';
 import { allPages, api, ApiError, request, requestErrorMessage, type DownloadTask } from '../api.js';
@@ -68,7 +69,7 @@ function DownloadLineOptions({ task, close, saved }: { task: DownloadTask; close
     setBusy(true);
     setFailure('');
     try {
-      await request(endpoint+'/line', {method:'POST',body:JSON.stringify({key,version:state.data.version,requestKey:crypto.randomUUID()})});
+      await request(endpoint+'/line', {method:'POST',body:JSON.stringify({key,version:state.data.version,requestKey:uuid()})});
       saved();
     } catch (error) {
       setFailure(errorMessage(error));
@@ -86,7 +87,7 @@ function DownloadLineOptions({ task, close, saved }: { task: DownloadTask; close
   </AdaptiveSheet>;
 }
 
-export function DownloadsPage({ navigate }: { navigate: (url: string) => void }) {
+export function DownloadsPage({ navigate, active }: { navigate: (url: string) => void; active:boolean }) {
   const prefs = usePreferences();
   const grid = prefs.settings.downloadDisplay === 'grid';
   const version = useServerVersion();
@@ -277,7 +278,7 @@ export function DownloadsPage({ navigate }: { navigate: (url: string) => void })
           </span>
         ) : null}
       </PageHeader>
-      <GameDownloadList />
+      <GameDownloadList active={active} />
 
       <div className="action-row">
         <button className="chip" disabled={batchBusy || !items.some(task => eligible(task, 'pause'))}

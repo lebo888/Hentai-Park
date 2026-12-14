@@ -7,9 +7,27 @@ use tokio_util::sync::CancellationToken;
 
 type Result<T> = std::result::Result<T, StorageError>;
 
+/// 由平台系统密钥库调用，永远不向插件暴露密钥。
+#[uniffi::export]
+pub fn set_private_storage_key(key: Vec<u8>) -> Result<()> {
+    park_storage::privacy::install(key).map_err(|_| StorageError::IoFailure)
+}
+
+/// Windows 宿主直接操作站点文件，与 Rust 备份和恢复使用同一格式。
+#[uniffi::export]
+pub fn protect_site_data(path: String, data: Vec<u8>) -> Result<Vec<u8>> {
+    park_storage::privacy::encode(Path::new(&path), &data).map_err(|_| StorageError::IoFailure)
+}
+
+#[uniffi::export]
+pub fn unprotect_site_data(path: String, data: Vec<u8>) -> Result<Vec<u8>> {
+    park_storage::privacy::decode(Path::new(&path), data).map_err(|_| StorageError::IoFailure)
+}
+
 #[derive(uniffi::Object, Default)]
 pub struct Request {
     pub(crate) cancelled: CancellationToken,
+    pub(crate) playback_page: std::sync::Mutex<Option<crate::source_service::PlaybackConfirmation>>,
 }
 
 #[uniffi::export]
@@ -20,6 +38,9 @@ impl Request {
     }
     pub fn cancel(&self) {
         self.cancelled.cancel();
+    }
+    pub fn take_playback_confirmation(&self) -> Option<crate::source_service::PlaybackConfirmation> {
+        self.playback_page.lock().ok()?.take()
     }
 }
 
@@ -48,6 +69,16 @@ impl ProgressStore {
     }
 }
 
+fn map_desktop_error(error: park_storage::desktop::Error) -> StorageError {
+    match error {
+        park_storage::desktop::Error::Version => StorageError::UnsupportedSchema,
+        park_storage::desktop::Error::Database(e) => e.into(),
+        park_storage::desktop::Error::Missing => StorageError::MissingDatabase,
+        park_storage::desktop::Error::Invalid => StorageError::CorruptDatabase,
+        park_storage::desktop::Error::Io => StorageError::IoFailure,
+    }
+}
+
 #[uniffi::export]
 impl ProgressStore {
     #[uniffi::constructor]
@@ -60,13 +91,7 @@ impl ProgressStore {
             .to_owned();
         std::fs::create_dir_all(&root).map_err(|_| StorageError::IoFailure)?;
         let _gate = park_storage::recovery::gate(&root, true)?;
-        let db = park_storage::desktop::open(path).map_err(|e| match e {
-            park_storage::desktop::Error::Version => StorageError::UnsupportedSchema,
-            park_storage::desktop::Error::Database(e) => e.into(),
-            park_storage::desktop::Error::Missing => StorageError::MissingDatabase,
-            park_storage::desktop::Error::Invalid => StorageError::CorruptDatabase,
-            park_storage::desktop::Error::Io => StorageError::IoFailure,
-        })?;
+        let db = park_storage::desktop::open(path).map_err(map_desktop_error)?;
         Self::from_root(root, db, None)
     }
 
@@ -154,8 +179,9 @@ impl ProgressStore {
         if !path.try_exists().map_err(|_| StorageError::IoFailure)? {
             return Err(StorageError::MissingDatabase);
         }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let _gate = park_storage::recovery::gate(&root, true)?;
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        park_storage::desktop::upgrade(&mut db).map_err(map_desktop_error)?;
         Self::from_root(root, db, browser)
     }
     fn from_root(
@@ -171,6 +197,8 @@ impl ProgressStore {
         db.prepare(&format!("{CHAPTERS} LIMIT 0"))?;
         db.prepare("SELECT source,work_id,time,chapter_id,chapter_title,page,page_count,position FROM history LIMIT 0")?;
         crate::recovery::recover(&root, &db, browser)?;
+        // 先重放旧事务，在独占锁释放前完成明文迁移。
+        park_storage::privacy::migrate(&root).map_err(|_| StorageError::IoFailure)?;
         let settings = std::fs::read(root.join("settings.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

@@ -1,6 +1,6 @@
 use crate::{ProgressStore, Request, StorageError};
 use park_storage::backup::{self, Scope};
-use std::{fs, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 #[derive(uniffi::Enum)]
 pub enum KeywordHistoryEdit {
@@ -49,18 +49,20 @@ impl ProgressStore {
         file: String,
         polyfills: String,
         browser: Box<dyn crate::RecoveryBrowser>,
+        password: Option<String>,
         request: Arc<Request>,
     ) -> Result<Vec<RestoredSource>, StorageError> {
         use park_storage::recovery;
+        request.check()?;
+        let decoded = backup::DecodedBackup::open(Path::new(&file), password.as_deref(),
+            || request.cancelled.is_cancelled())?;
         let _gate = recovery::gate(&self.root, true)?;
         let mut db = self.lock()?;
         let bridge = crate::recovery::Browser(browser.as_ref());
         recovery::recover(&self.root, &db, Some(&bridge))?;
         park_storage::plugins::recover(&self.root, Some(&bridge))?;
         request.check()?;
-        let src =
-            std::io::BufReader::new(fs::File::open(file).map_err(|_| StorageError::IoFailure)?);
-        let mut plan = backup::Import::read(&self.root, src, |source, digest| {
+        let mut plan = decoded.portable(&self.root, |source, digest| {
             let call = park_runtime::Invocation::child(
                 std::time::Duration::from_secs(10),
                 &request.cancelled,
@@ -78,15 +80,18 @@ impl ProgressStore {
         &self,
         file: String,
         registry: String,
+        password: Option<String>,
         request: Arc<Request>,
     ) -> Result<(), StorageError> {
+        request.check()?;
+        let decoded = backup::DecodedBackup::open(Path::new(&file), password.as_deref(),
+            || request.cancelled.is_cancelled())?;
         let _gate = park_storage::recovery::gate(&self.root, true)?;
         let mut db = self.lock()?;
         park_storage::recovery::recover(&self.root, &db, None)?;
         request.check()?;
-        let input = fs::File::open(file).map_err(|_| StorageError::IoFailure)?;
         let installed = serde_json::from_str(&registry).map_err(|_| StorageError::InvalidBackup)?;
-        let plan = backup::import_desktop(&self.root, std::io::BufReader::new(input), &installed)?;
+        let plan = decoded.desktop(&self.root, &installed)?;
         self.apply_backup(&mut db, plan, None, &request)
     }
     pub fn create_desktop_backup(
@@ -98,6 +103,7 @@ impl ProgressStore {
         settings: bool,
         sources: bool,
         registry: String,
+        password: Option<String>,
         request: Arc<Request>,
     ) -> Result<String, StorageError> {
         let _gate = park_storage::recovery::gate(&self.root, true)?;
@@ -113,6 +119,7 @@ impl ProgressStore {
             settings,
             sources,
             &installed,
+            password.as_deref(),
             || request.cancelled.is_cancelled(),
         )?)
     }
@@ -124,6 +131,7 @@ impl ProgressStore {
         library: bool,
         settings: bool,
         sources: bool,
+        password: Option<String>,
         request: Arc<Request>,
     ) -> Result<String, StorageError> {
         let scope = scope.into();
@@ -138,6 +146,7 @@ impl ProgressStore {
             library,
             settings,
             sources,
+            password.as_deref(),
             || request.cancelled.is_cancelled(),
         )?)
     }

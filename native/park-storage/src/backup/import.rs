@@ -16,6 +16,61 @@ use std::{
 };
 use url::Url;
 
+pub struct DecodedBackup(Value);
+
+impl DecodedBackup {
+    /// 在取得恢复锁之前完成身份认证，错误密码不会触碰书库或会话。
+    pub fn open(path: &Path, password: Option<&str>, cancelled: impl Fn() -> bool) -> Result<Self> {
+        if cancelled() { return Err(Error::Cancelled); }
+        let stream = super::envelope::open(path, password, &cancelled)?;
+        Self::read(stream, cancelled)
+    }
+
+    /// Archive decoding uses no library state. Open the recovery gate only for planning and apply.
+    pub fn read(stream: impl Read, cancelled: impl Fn() -> bool) -> Result<Self> {
+        use super::cancel_read::CancelRead;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let compressed = CancelRead::new(stream, &cancelled);
+        let decoded = CancelRead::new(MultiGzDecoder::new(compressed), &cancelled);
+        let parsed = serde_json::from_reader(std::io::BufReader::new(decoded));
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let mut data: Value = parsed?;
+        if data["format"] != "parkbak" || data["version"].as_i64() != Some(1) {
+            return Err(Error::Invalid);
+        }
+        // Older Windows v1 archives labelled locally imported scripts as URL
+        // sources with an empty address. Preserve their settings and ordering
+        // without advertising an install/update URL to any consumer.
+        if let Some(rows) = data.pointer_mut("/sources/sources").and_then(Value::as_array_mut) {
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                if row.get("origin").and_then(Value::as_str) == Some("url")
+                    && row.get("url").and_then(Value::as_str) == Some("")
+                {
+                    row.remove("origin");
+                    row.remove("url");
+                }
+            }
+        }
+        Ok(Self(data))
+    }
+
+    pub fn portable(
+        self,
+        root: &Path,
+        domains: impl FnMut(&str, &str) -> Result<Vec<String>>,
+    ) -> Result<Import> {
+        Import::portable(root, self.0, domains)
+    }
+
+    pub fn desktop(self, root: &Path, installed: &Object) -> Result<Import> {
+        super::desktop::plan_desktop(root, self.0, installed)
+    }
+}
+
 pub struct Import {
     pub files: BTreeMap<String, Value>,
     pub cookies: BTreeMap<String, Partition>,
@@ -110,22 +165,13 @@ impl Import {
     pub fn read(
         root: &Path,
         stream: impl Read,
-        mut domains: impl FnMut(&str, &str) -> Result<Vec<String>>,
+        domains: impl FnMut(&str, &str) -> Result<Vec<String>>,
     ) -> Result<Self> {
-        let data = Self::decode(stream)?;
-        Self::portable(root, data, &mut domains)
-    }
-    pub(super) fn decode(stream: impl Read) -> Result<Value> {
-        let data: Value =
-            serde_json::from_reader(std::io::BufReader::new(MultiGzDecoder::new(stream)))?;
-        if data["format"] != "parkbak" || data["version"].as_i64() != Some(1) {
-            return Err(Error::Invalid);
-        }
-        Ok(data)
+        DecodedBackup::read(stream, || false)?.portable(root, domains)
     }
     pub(super) fn portable(
         root: &Path,
-        data: Value,
+        mut data: Value,
         mut domains: impl FnMut(&str, &str) -> Result<Vec<String>>,
     ) -> Result<Self> {
         let mut out = Self {
@@ -135,7 +181,7 @@ impl Import {
             data: Value::Null,
         };
         if !data["settings"].is_null() {
-            let mut incoming = data["settings"].as_object().ok_or(Error::Invalid)?.clone();
+            let mut incoming = object(Some(data["settings"].take()))?;
             super::desktop::portable_theme(&mut incoming)?;
             if !incoming
                 .iter()
@@ -144,18 +190,18 @@ impl Import {
                 return Err(Error::Invalid);
             }
             let mut settings = object(read_json(&root.join("settings.json"))?)?;
-            settings.extend(portable_settings(incoming.clone()));
+            settings.extend(portable_settings(incoming));
             park_domain::settings::normalize(&mut settings);
             out.files.insert("settings.json".into(), settings.into());
         }
         if !data["readingNotes"].is_null() {
             out.files.insert(
                 "reading_notes.json".into(),
-                notes(root, &data["readingNotes"])?,
+                notes(root, &data["readingNotes"].take())?,
             );
         }
         if !data["sources"].is_null() {
-            out.sources(root, &data["sources"], &mut domains)?;
+            out.sources(root, &data["sources"].take(), &mut domains)?;
         }
         out.data = data;
         Ok(out)
@@ -221,7 +267,9 @@ impl Import {
             let mut state = object(read_json(&root.join(&file))?)?;
             if let Some(v) = opts.get(key) {
                 let mut local = object(state.remove("settings"))?;
-                local.extend(v.as_object().ok_or(Error::Invalid)?.clone());
+                // 老版本的普通备份可能混有请求头，不能凭它覆盖本机的敏感设置。
+                local.extend(sources::scoped_options(v.as_object().ok_or(Error::Invalid)?.clone(),
+                    private.contains_key(key) || jars.contains_key(key)));
                 state.insert("settings".into(), local.into());
             }
             if let Some(v) = private.get(key) {
@@ -235,12 +283,11 @@ impl Import {
             }
             if let Some(v) = jars.get(key) {
                 let after: Files = super::desktop::cookie_files(v)?;
-                cookies::parse(&after, true).map_err(|_| Error::Invalid)?;
                 if let Some(record) = installed.get(key) {
                     let before = sources::cookies_on_disk(root, key)?;
                     if !before.is_empty() || !after.is_empty() {
                         let allowed = domains(key, record["sha256"].as_str().unwrap_or(""))?;
-                        cookies::validate_domains(&after, &allowed).map_err(|_| Error::Invalid)?;
+                        let after = cookies::restore_scope(after, &allowed).map_err(|_| Error::Invalid)?;
                         self.cookies.insert(
                             key.clone(),
                             Partition {
@@ -252,7 +299,7 @@ impl Import {
                     }
                     state.remove("restoreCookies");
                 } else {
-                    state.insert("restoreCookies".into(), v.clone());
+                    state.insert("restoreCookies".into(), serde_json::to_value(after)?);
                 }
             }
             if !installed.contains_key(key) {

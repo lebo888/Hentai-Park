@@ -14,7 +14,9 @@
 
 在 E-Hentai、nhentai、禁漫天堂和绅士漫画的作品详情中，点「多选标签」，选中至少两个标签再搜索，即可查找同时带有这些标签的作品。禁漫天堂仅支持组合普通标签。
 
-在站点设置中，可以为插件发往该站点的 HTTPS 请求指定 User-Agent 和请求头。请求头使用 JSON 对象，例如 `{"Accept-Language":"zh-CN"}`。手动导入 Cookie 时输入 `name=value; theme=dark`，保存后会合并到本站首页主机（若首页是外部导航页，则使用插件声明的原站主机）的 Cookie 中，同名且路径为 `/` 的条目会更新。含有请求凭据或 Cookie 的未加密备份请妥善保管。
+在站点设置中，可以为插件发往该站点的 HTTPS 请求指定 User-Agent 和请求头。请求头使用 JSON 对象，例如 `{"Accept-Language":"zh-CN"}`。手动导入 Cookie 时输入 `name=value; theme=dark`，保存后会合并到本站首页主机（若首页是外部导航页，则使用插件声明的原站主机）的 Cookie 中，同名且路径为 `/` 的条目会更新。含站点账号或 Cookie 的备份必须加密。
+
+手动登录哔咔漫画时，应用保存登录令牌，不保存密码。令牌过期后请重新登录。只有主动启用的专用账号会加密保存自动登录所需的凭据。
 
 ## 支持的站点
 
@@ -35,8 +37,10 @@
 | 创作社区 | Pixiv · 红迪 · 推特（X） · myfans.jp · pixivFANBOX · 电报 |
 | 小说 | 禁忌书屋 · 色文网 · CA情色小说 · 69成人小说网 · Literotica · Lush Stories · StoriesOnline |
 | 酒馆 | Chub AI · Character Tavern · RisuRealm |
-| 游戏资源 | 鲲 Galgame · GalgameX · 次元茶馆 |
+| 游戏资源 | 鲲 Galgame · GalgameX · 次元茶馆 · 睡时游戏站 |
 | 在线游戏 | itch.io · Gamcore |
+
+睡时游戏站支持站长推荐、资源更新、标签筛选和游戏搜索。资源入口会交给原站下载页，数学验证与 Turnstile（如启用）由用户自行完成；应用不解析或保存临时下载直链。
 
 Android 上，从 Pornhub 视频详情点作者可浏览完整视频列表。「播放全部」收齐分页后按原站顺序播放。应用会在本机保存列表和进度，可从作者页或书架继续。
 

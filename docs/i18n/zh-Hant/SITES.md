@@ -14,7 +14,9 @@
 
 在 E-Hentai、nhentai、禁漫天堂和紳士漫畫的作品詳情中，點「多選標籤」，選取至少兩個標籤後搜尋，即可找出同時具有這些標籤的作品。禁漫天堂僅支援組合一般標籤。
 
-在站點設定中，可為外掛傳送至該站點的 HTTPS 請求指定 User-Agent 和請求標頭。標頭使用 JSON 物件，例如 `{"Accept-Language":"zh-TW"}`。手動匯入 Cookie 時輸入 `name=value; theme=dark`。儲存後會合併至本站首頁主機（若首頁是外部導覽頁，則使用外掛聲明的原站主機）的 Cookie，並更新同名且路徑為 `/` 的項目。請妥善保管含有請求憑證或 Cookie 的未加密備份。
+在站點設定中，可為外掛傳送至該站點的 HTTPS 請求指定 User-Agent 和請求標頭。標頭使用 JSON 物件，例如 `{"Accept-Language":"zh-TW"}`。手動匯入 Cookie 時輸入 `name=value; theme=dark`。儲存後會合併至本站首頁主機（若首頁是外部導覽頁，則使用外掛聲明的原站主機）的 Cookie，並更新同名且路徑為 `/` 的項目。包含站點帳號或 Cookie 的備份必須加密。
+
+手動登入哔咔漫画（PicACG）時，應用程式只保留登入權杖，不儲存密碼。權杖過期後請重新登入。僅在主動啟用專用帳號後，才會加密儲存自動登入所需的憑證。
 
 ## 支援的網站
 
@@ -35,8 +37,10 @@
 | 創作社群 | Pixiv · Reddit · 推特（X） · myfans.jp · pixivFANBOX · Telegram |
 | 小說 | 禁忌書屋 · 色文網 · CA情色小說 · 69成人小說網 · Literotica · Lush Stories · StoriesOnline |
 | 酒館 | Chub AI · Character Tavern · RisuRealm |
-| 遊戲資源 | 鯤 Galgame · GalgameX · 次元茶馆 |
+| 遊戲資源 | 鯤 Galgame · GalgameX · 次元茶馆 · 睡時遊戲站 |
 | 線上遊戲 | itch.io · Gamcore |
+
+睡時遊戲站支援站長推薦、資源更新、標籤篩選與遊戲搜尋。資源入口會交給原站下載頁，數學驗證與 Turnstile（如啟用）由使用者自行完成；應用程式不解析或儲存臨時下載直連。
 
 Android 上，從 Pornhub 影片詳情點選作者可瀏覽完整影片清單。「全部播放」收齊分頁後依原站順序播放。清單和進度儲存在本機，可從作者頁或書架繼續。
 

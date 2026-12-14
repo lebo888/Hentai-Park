@@ -156,6 +156,19 @@ impl ReverseCandidates {
     }
 }
 
+impl ReverseQuery {
+    /// Browser result conditions for Rust hosts. No page script is accepted.
+    pub fn browser_conditions(&self) -> Option<Value> {
+        let browser = self.browser.as_ref()?;
+        Some(json!({
+            "resultParams":browser["resultParams"],
+            "resultSelector":browser["resultSelector"],
+            "emptySelector":browser["emptySelector"],
+            "emptyText":browser["emptyText"]
+        }))
+    }
+}
+
 #[uniffi::export]
 impl ReverseQuery {
     pub fn preview(&self) -> Result<String> {
@@ -261,12 +274,7 @@ impl SourceService {
         let checked = downloads::checked(raw)?;
         if checked.get("browser").is_some() {
             let browser = checked.get("browser").cloned().ok_or(SourceFailure::Unsupported)?;
-            let domains = manifest["domains"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>();
+            let domains = SourceService::declared_domains(&manifest);
             let valid_url = |value: &Value| {
                 let Some(raw) = value.as_str() else { return false };
                 let Ok(url) = Url::parse(raw) else { return false };

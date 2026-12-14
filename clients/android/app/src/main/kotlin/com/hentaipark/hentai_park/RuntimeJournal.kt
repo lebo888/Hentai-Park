@@ -23,7 +23,43 @@ internal object RuntimeJournal {
         PlayerStart("player", "started", true),
         PlayerStop("player", "complete", true),
         MediaWarning("media_warning", "failed"),
-        MediaError("media_error", "failed")
+        MediaError("media_error", "failed"),
+        MediaDocumentReady("media_document", "complete", true),
+        MediaDocumentFailure("media_document", "failed", true),
+        SourceHost("source_host", "failure", true),
+        SourceManifest("source_manifest", "failure", true),
+        SourceImages("source_images", "failure", true),
+        SourceFeed("source_feed", "failure", true),
+        SourceSearch("source_search", "failure", true),
+        SourceDetail("source_detail", "failure", true),
+        SourceProbe("source_probe", "failure", true),
+        Translation("translation", "failure", true)
+    }
+
+    // 只允许固定分类，日志写入和读回都不接收异常文本、URL 或搜索词。
+    enum class Code { NETWORK, TIMEOUT, BLOCKED, PARSE, CONFIG, AUTH, UNSUPPORTED, CONFIRM_REQUIRED, UNKNOWN }
+    enum class Reason { CONNECTION, RECEIVE_TIMEOUT, FIREWALL_BLOCKED }
+
+    fun sourceFailure(event: Event, error: Exception) {
+        val code = when (error) {
+            is uniffi.park_ffi.SourceFailure.FirewallBlocked -> Code.BLOCKED
+            is kotlinx.coroutines.CancellationException, is uniffi.park_ffi.SourceFailure.Cancelled, is ManualReadDismissed -> return
+            is uniffi.park_ffi.SourceFailure.Timeout, is uniffi.park_ffi.SourceFailure.ReceiveTimeout -> Code.TIMEOUT
+            is uniffi.park_ffi.SourceFailure.Network, is uniffi.park_ffi.SourceFailure.Connection -> Code.NETWORK
+            is uniffi.park_ffi.SourceFailure.Parse, is org.json.JSONException -> Code.PARSE
+            is uniffi.park_ffi.SourceFailure.Configuration -> Code.CONFIG
+            is uniffi.park_ffi.SourceFailure.LoginRequired -> Code.AUTH
+            is uniffi.park_ffi.SourceFailure.ConfirmationRequired -> Code.CONFIRM_REQUIRED
+            is uniffi.park_ffi.SourceFailure.Unsupported -> Code.UNSUPPORTED
+            else -> Code.UNKNOWN
+        }
+        val reason = when (error) {
+            is uniffi.park_ffi.SourceFailure.FirewallBlocked -> Reason.FIREWALL_BLOCKED
+            is uniffi.park_ffi.SourceFailure.Connection -> Reason.CONNECTION
+            is uniffi.park_ffi.SourceFailure.ReceiveTimeout -> Reason.RECEIVE_TIMEOUT
+            else -> null
+        }
+        record(event, code, reason)
     }
 
     data class Options(val persistent: Boolean, val scheduled: Boolean, val active: Boolean)
@@ -104,18 +140,32 @@ internal object RuntimeJournal {
         }
     }
 
-    fun record(event: Event) {
+    fun record(event: Event, code: Code? = null, reason: Reason? = null) {
         worker.execute {
             if (File(root, "park.db").isFile) runCatching {
                 initialize()
-                if (!event.debug || current.active) append(event)
+                if (!event.debug || current.active) append(event, code, reason = reason)
             }
         }
     }
 
-    private fun append(event: Event) {
+    fun mediaDocument(success: Boolean, elapsedMs: Long, status: Int) {
+        worker.execute {
+            if (File(root, "park.db").isFile) runCatching {
+                initialize()
+                if (current.active) append(if (success) Event.MediaDocumentReady else Event.MediaDocumentFailure,
+                    if (success) null else Code.TIMEOUT, elapsedMs.coerceIn(0, 60_000), status.takeIf { it in 100..599 })
+            }
+        }
+    }
+
+    private fun append(event: Event, code: Code? = null, elapsedMs: Long? = null, status: Int? = null, reason: Reason? = null) {
         val fields = JSONObject().put("event", event.key).put("outcome", event.outcome)
         if (event.debug) fields.put("level", "debug")
+        if (code != null) fields.put("code", code.name)
+        if (reason != null) fields.put("reason", reason.name)
+        if (elapsedMs != null) fields.put("elapsedMs", elapsedMs)
+        if (status != null) fields.put("status", status)
         val line = JSONObject().put("time", timestamp.format(Date())).put("fields", fields).toString() + "\n"
         val bytes = line.toByteArray()
         val file = log(0)
@@ -150,7 +200,11 @@ internal object RuntimeJournal {
                     if (time != null && event in accepted) {
                         if (result.size >= 2000) result.removeFirst()
                         val debug = if (fields.optString("level") == "debug") " level=debug" else ""
-                        result.addLast("$time event=${event.first} outcome=${event.second}$debug")
+                        val code = Code.entries.firstOrNull { it.name == fields.optString("code") }?.let { " code=${it.name}" }.orEmpty()
+                        val reason = Reason.entries.firstOrNull { it.name == fields.optString("reason") }?.let { " reason=${it.name}" }.orEmpty()
+                        val elapsed = fields.optLong("elapsedMs", -1).takeIf { it in 0..60_000 }?.let { " elapsedMs=$it" }.orEmpty()
+                        val status = fields.optInt("status", 0).takeIf { it in 100..599 }?.let { " status=$it" }.orEmpty()
+                        result.addLast("$time event=${event.first} outcome=${event.second}$debug$code$reason$elapsed$status")
                     }
                 }
             } }
